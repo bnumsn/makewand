@@ -118,6 +118,8 @@ def review_models(discovered):
     for row in candidates(3, full=True, discovered=discovered):
         if row.effort not in HIGH_EFFORTS or row.effort not in discovered.get(row.provider, {}).get(row.model, ()):
             continue
+        if row.provider == "agy" and "orchestrator" in (row.model or "").lower():
+            continue
         identity = review_model_identity(row.provider, row.model)
         if not identity or not identity.version or identity.version == (0, 0, 0):
             continue

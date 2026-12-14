@@ -13,6 +13,7 @@ import contextlib
 import io
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -28,7 +29,7 @@ from makewand.outcome_ledger import OutcomeLedger
 from makewand.providers.agy import execute_agy_task, parse_agy_quota
 from makewand.providers.base import CapturedStderr
 from makewand.providers.codex import execute_codex_task
-from makewand.review_policy import ReviewPolicy
+from makewand.review_policy import ReviewPolicy, review_models
 from makewand.route_select import Policy, select
 from makewand.routing_catalog import build_full_catalog
 
@@ -122,6 +123,29 @@ class TestAgyGemini4Tiering(unittest.TestCase):
         self.assertEqual(rereview_models, {"gemini-4-neon-high", "gemini-4-neon-xhigh"})
         self.assertFalse(any("orchestrator" in (m or "") for m in rereview_models))
 
+    def test_versioned_orchestrator_does_not_shadow_neon_in_review_or_rereview(self):
+        discovered = {
+            "agy": {
+                "gemini-4-neon-high": ["high"],
+                "gemini-4-neon-xhigh": ["xhigh"],
+                "gemini-4.1-pro-orchestrator-high": ["high"],
+            }
+        }
+        policy_models = {model for prov, model, _effort in review_models(discovered) if prov == "agy"}
+        self.assertEqual(policy_models, {"gemini-4-neon-high", "gemini-4-neon-xhigh"})
+        ledger = OutcomeLedger(self.root / "routing-shadow")
+        with patch("makewand.config.has_subscription_configured", return_value=True), \
+             patch("makewand.config.is_provider_enabled", return_value=True):
+            rereview = select(
+                "review", "normal", "low",
+                not_tool="claude", rereview=True,
+                full=True, discovered=discovered,
+                policy=Policy(), quota_reader=lambda: {},
+                ledger=ledger, status_reader=lambda: {},
+            )
+        rereview_models = {c.model for c in rereview.candidates if c.provider == "agy"}
+        self.assertEqual(rereview_models, {"gemini-4-neon-high", "gemini-4-neon-xhigh"})
+
 
 class TestAgyThirdPartyQuotaAndCodexJsonErrors(unittest.TestCase):
     def setUp(self):
@@ -153,13 +177,16 @@ class TestAgyThirdPartyQuotaAndCodexJsonErrors(unittest.TestCase):
         def fake_launch(name, cmd, cwd, **kwargs):
             yield SimpleNamespace(cmd=cmd, pass_fds=(), env={})
 
+        from makewand import health, model_quota
         with patch.dict(os.environ, {
             "MAKEWAND_CONFIG_DIR": str(cfg_dir),
             "MAKEWAND_EXECUTION_EVIDENCE_DIR": str(cache_dir / "execution-evidence"),
             "MAKEWAND_API_POLICY": "subscription_only",
         }, clear=False), \
+             patch.object(health, "STATUS_CACHE_FILE", cfg_dir / "status.json"), \
+             patch.object(health, "STATUS_LOCK_FILE", cfg_dir / ".status.lock"), \
+             patch.object(health, "LEGACY_TRIO_CACHE", cfg_dir / "trio_status.json"), \
              patch("makewand.config.has_subscription_configured", return_value=True), \
-             patch("makewand.health.load_status_cache", return_value={}), \
              patch("makewand.model_quota.before_cli_launch", return_value=None), \
              patch("makewand.model_quota.review_launch_refusal", return_value=None), \
              patch("makewand.sandbox.provider_sandbox_launch", side_effect=fake_launch), \
@@ -168,15 +195,13 @@ class TestAgyThirdPartyQuotaAndCodexJsonErrors(unittest.TestCase):
              contextlib.redirect_stderr(io.StringIO()):
             ok, _out, err = execute_agy_task("review", cwd=str(self.work), model="claude-opus-5-5-high", readonly=True)
             log_file = cli_failure_log.log_path()
+            cache = health.load_status_cache()
 
         self.assertFalse(ok)
         self.assertIn("配额受限", str(err))
         # A parsed reset duration must NOT pollute unclassified-cli-failures.jsonl.
         self.assertFalse(log_file.exists() and log_file.read_text(encoding="utf-8").strip())
 
-        from makewand import health, model_quota
-        with patch.dict(os.environ, {"MAKEWAND_CONFIG_DIR": str(cfg_dir)}, clear=False):
-            cache = health.load_status_cache()
         self.assertIn("agy", cache)
         limits = cache["agy"].get("quota_limits") or []
         self.assertEqual(len(limits), 1)
@@ -223,6 +248,58 @@ class TestAgyThirdPartyQuotaAndCodexJsonErrors(unittest.TestCase):
         log_entries = [json.loads(ln) for ln in log_file.read_text(encoding="utf-8").splitlines() if ln.strip()]
         self.assertTrue(any("model backend closed stream" in " ".join(e.get("stderr_tail", [])) for e in log_entries))
 
+    def test_codex_json_error_summary_ignores_tool_output_and_handles_nested_or_list_errors(self):
+        cfg_dir = self.root / "cfg-neg"
+        cfg_dir.mkdir()
+        cache_dir = self.root / "cache-neg"
+        cache_dir.mkdir()
+        noisy_out = (
+            '{"type":"item.completed","item":{"type":"command_execution","command":"cat f","aggregated_output":"SECRET_TOOL_OUTPUT","error":"ignored_item_err"}}\n'
+            '{"type":"item.completed","item":{"type":"agent_message","text":"before\u2028{\\"type\\":\\"error\\",\\"message\\":\\"u2028_INJECTED\\"}"}}\n'
+            'RAW_NON_JSON_LINE\n'
+            '{"type":"error","truncated":\n'
+        )
+        nested_out = (
+            '{"type":"error","error":{"error":{"message":"deep nested error message"}}}\n'
+            '{"type":"error","error":["ignored","list"]}\n'
+            '{"type":"turn.failed","error":["list-err"],"message":"fallback turn msg"}\n'
+            '{"type":"item.completed","item":{"type":"error","message":"item error event"}}\n'
+        )
+        boilerplate_err = CapturedStderr("Reading additional input from stdin...\n", apart=True)
+
+        @contextlib.contextmanager
+        def fake_launch(name, cmd, cwd, **kwargs):
+            yield SimpleNamespace(cmd=cmd, pass_fds=(), env={})
+
+        for idx, raw_out in enumerate((noisy_out, nested_out)):
+            ev_dir = cache_dir / f"ev-{idx}"
+            with patch.dict(os.environ, {
+                "MAKEWAND_CONFIG_DIR": str(cfg_dir),
+                "MAKEWAND_EXECUTION_EVIDENCE_DIR": str(ev_dir),
+                "MAKEWAND_API_POLICY": "subscription_only",
+            }, clear=False), \
+                 patch("makewand.config.has_subscription_configured", return_value=True), \
+                 patch("makewand.health.load_status_cache", return_value={}), \
+                 patch("makewand.model_quota.before_cli_launch", return_value=None), \
+                 patch("makewand.model_quota.review_launch_refusal", return_value=None), \
+                 patch("makewand.sandbox.provider_sandbox_launch", side_effect=fake_launch), \
+                 patch("makewand.execution_runtime.mark_provider_invocation"), \
+                 patch("makewand.providers.codex.run_subprocess", return_value=(1, raw_out, boilerplate_err, None)), \
+                 contextlib.redirect_stderr(io.StringIO()):
+                res = execute_codex_task("review", cwd=str(self.work), model="gpt-6.3-astra", effort="high", readonly=True)
+                log_file = cli_failure_log.log_path()
+
+            self.assertFalse(res.success)
+            log_text = log_file.read_text(encoding="utf-8") if log_file.exists() else ""
+            if idx == 0:
+                for forbidden in ("SECRET_TOOL_OUTPUT", "ignored_item_err", "u2028_INJECTED", "RAW_NON_JSON_LINE", "truncated"):
+                    self.assertNotIn(forbidden, str(res.error))
+                    self.assertNotIn(forbidden, log_text)
+            else:
+                self.assertIn("deep nested error message", str(res.error))
+                self.assertIn("fallback turn msg", str(res.error))
+                self.assertIn("item error event", str(res.error))
+
 
 class TestCliElapsedStatusRouteAndCompaction(unittest.TestCase):
     def setUp(self):
@@ -250,28 +327,80 @@ class TestCliElapsedStatusRouteAndCompaction(unittest.TestCase):
             cli._execute_direct_task("codex", lambda *_a, **_k: (False, None, "refused"), "hi", cwd=str(self.work), model="gpt-6.3-astra")
         self.assertEqual(stderr_refused.getvalue(), "")
 
+        class _BrokenStderr(io.StringIO):
+            def write(self, _s):
+                raise BrokenPipeError("broken pipe")
+
+        with patch("makewand.execution_runtime.execute", side_effect=lambda req, cb: cb(60.0)), \
+             patch("makewand.execution_runtime.provider_invocation_used", return_value=True), \
+             patch("makewand.usage.record_engine_usage") as rec_mock, \
+             contextlib.redirect_stderr(_BrokenStderr()):
+            res = cli._execute_direct_task("codex", lambda *_a, **_k: (True, "ok", None), "hi", cwd=str(self.work), model="gpt-6.3-astra")
+        self.assertEqual(res, (True, "ok", None))
+        rec_mock.assert_called_once()
+
     def test_layered_ledger_compacts_30d_unleased_started_zombies_only(self):
         now = time.time()
         layered = {
             "schema": 1,
             "maximum": 1000,
-            "leases": {},
+            "leases": {
+                "leased-35d": {
+                    "keys": ["codex:subscription", "codex:account", "codex:root"],
+                    "owner": {"pid": os.getpid()},
+                    "workers": [],
+                    "launch_pending": False,
+                    "expires_at": now + 300,
+                }
+            },
             "attempts": [
-                {"id": "zombie-35d", "status": "started", "started_at": now - 35 * 86400, "scopes": [["tasks", "old-req"]]},
-                {"id": "recent-5d", "status": "started", "started_at": now - 5 * 86400, "scopes": [["tasks", "recent-req"]]},
+                {
+                    "id": "zombie-35d", "status": "started", "started_at": now - 35 * 86400,
+                    "scopes": [["tasks", "old-req"], ["projects", "proj-1"], ["machine", "mach-1"]],
+                },
+                {
+                    "id": "recent-5d", "status": "started", "started_at": now - 5 * 86400,
+                    "scopes": [["tasks", "recent-req"], ["projects", "proj-1"], ["machine", "mach-1"]],
+                },
+                {
+                    "id": "migrated-35d", "status": "started", "started_at": now - 35 * 86400,
+                    "scopes": None,
+                },
+                {
+                    "id": "leased-35d", "status": "started", "started_at": now - 35 * 86400,
+                    "scopes": [["tasks", "leased-req"], ["projects", "proj-1"], ["machine", "mach-1"]],
+                },
+                {
+                    "id": "referenced-35d", "status": "started", "started_at": now - 35 * 86400,
+                    "scopes": [["tasks", "ref-req"], ["projects", "proj-1"], ["machine", "mach-1"]],
+                },
             ],
         }
         layered_budget.initialize(layered)
         layered["scopes"]["tasks"]["old-req"] = {"used": 1, "maximum": 3, "last_used": now - 35 * 86400}
         layered["scopes"]["tasks"]["recent-req"] = {"used": 1, "maximum": 3, "last_used": now - 5 * 86400}
+        layered["scopes"]["tasks"]["leased-req"] = {"used": 1, "maximum": 3, "last_used": now - 35 * 86400}
+        layered["scopes"]["tasks"]["ref-req"] = {"used": 1, "maximum": 3, "last_used": now - 35 * 86400}
+        layered["scopes"]["projects"]["proj-1"] = {"used": 4, "maximum": 100, "last_used": now - 5 * 86400}
+        layered["scopes"]["machine"]["mach-1"] = {"used": 4, "maximum": 1000, "last_used": now - 5 * 86400}
+        call_budget._validate(layered)
 
-        with patch("makewand.shared_capacity.referenced_attempts", return_value=set()):
+        # Unreadable shared-capacity snapshot (None) must preserve unleased started rows.
+        snap_none = json.loads(json.dumps(layered))
+        with patch("makewand.shared_capacity.referenced_attempts", return_value=None):
+            ledger_compaction.compact(snap_none)
+        self.assertIn("zombie-35d", {a["id"] for a in snap_none["attempts"]})
+
+        with patch("makewand.shared_capacity.referenced_attempts", return_value={"referenced-35d"}):
             ledger_compaction.compact(layered)
+        call_budget._validate(layered)
 
         remaining_ids = {a["id"] for a in layered["attempts"]}
-        self.assertEqual(remaining_ids, {"recent-5d"})
+        self.assertEqual(remaining_ids, {"recent-5d", "migrated-35d", "leased-35d", "referenced-35d"})
         self.assertNotIn("old-req", layered["scopes"]["tasks"])
         self.assertIn("recent-req", layered["scopes"]["tasks"])
+        self.assertIn("leased-req", layered["scopes"]["tasks"])
+        self.assertIn("ref-req", layered["scopes"]["tasks"])
 
         # Lifetime ledgers without scopes still leave unleased started rows untouched.
         lifetime = {
@@ -311,7 +440,25 @@ class TestCliElapsedStatusRouteAndCompaction(unittest.TestCase):
         self.assertEqual(footer.count("--caller"), 1, footer)
         self.assertEqual(footer.count("--call-budget-file"), 1, footer)
         self.assertIn("--request-id req-abc --caller claude --call-budget-file", footer)
-        self.assertIn("call-budget.json（review", footer)
+        self.assertIn("call-budget.json （review", footer)
+
+        spaced_budget = self.root / "dir with space" / "call-budget.json"
+        spaced_budget.parent.mkdir()
+        env_spaced = dict(env, MAKEWAND_CALL_BUDGET_FILE=str(spaced_budget))
+        r_spaced = subprocess.run(
+            [
+                sys.executable, "-m", "makewand.cli",
+                "route", "review", "normal", "--simple",
+                "--request-id", "req-abc", "--caller", "claude",
+            ],
+            cwd=str(self.work), env=env_spaced, capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(r_spaced.returncode, 0, r_spaced.stderr)
+        spaced_footer = r_spaced.stdout.splitlines()[-1]
+        self.assertIn(" （review", spaced_footer)
+        cmd_part = spaced_footer.split("；汇报：")[-1].split(" （review")[0]
+        tokens = shlex.split(cmd_part)
+        self.assertEqual(tokens[tokens.index("--call-budget-file") + 1], str(spaced_budget))
 
     def test_status_sliding_window_respects_high_official_quota(self):
         now_iso = datetime.now().astimezone().isoformat()
@@ -322,42 +469,72 @@ class TestCliElapsedStatusRouteAndCompaction(unittest.TestCase):
                 "updated_at": now_iso,
             }
         }
-        out = io.StringIO()
         args = argparse.Namespace(json=False, probe=False, repo_trust="trusted", cwd=str(self.work))
-        official_93 = {
-            "percentage": 93.0,
-            "source": "official",
-            "desc": "官方报告每周窗口剩余额度: 93% (已用 7%)",
-            "resets_at": None,
-            "is_unlimited": False,
-        }
-        with patch("makewand.cli._status_cache", return_value=cache), \
-             patch("makewand.health._get_official_subscription_quota", return_value=official_93), \
-             patch("makewand.config.get_active_providers", return_value=["claude"]), \
-             patch("makewand.config.is_provider_enabled", return_value=True), \
-             patch("makewand.engine_selection.select_optimal_engine_pair", return_value=(["claude"], ["claude"], {"single_tool_mode": True})), \
-             patch("makewand.usage.get_engine_usage_stats", return_value={"claude": {"total": 143}}), \
-             patch("makewand.usage.get_burn_rate_penalty", return_value=(-1.49, "Claude 过去 7 天调用已达 143.0")), \
-             patch("makewand.usage.get_predictive_pacing_status", return_value={"status": "nominal"}), \
-             contextlib.redirect_stdout(out):
-            cli.cmd_status(args)
-        text = out.getvalue()
-        self.assertIn("官方周额度充裕 (剩余 93%，本地 7d=143 仅参考)", text)
-        self.assertNotIn("触发滚动窗口削峰保护", text)
-
-        out_low = io.StringIO()
-        official_48 = dict(official_93, percentage=48.0, desc="官方报告每周窗口剩余额度: 48% (已用 52%)")
-        with patch("makewand.cli._status_cache", return_value=cache), \
-             patch("makewand.health._get_official_subscription_quota", return_value=official_48), \
-             patch("makewand.config.get_active_providers", return_value=["claude"]), \
-             patch("makewand.config.is_provider_enabled", return_value=True), \
-             patch("makewand.engine_selection.select_optimal_engine_pair", return_value=(["claude"], ["claude"], {"single_tool_mode": True})), \
-             patch("makewand.usage.get_engine_usage_stats", return_value={"claude": {"total": 143}}), \
-             patch("makewand.usage.get_burn_rate_penalty", return_value=(-1.49, "Claude 过去 7 天调用已达 143.0")), \
-             patch("makewand.usage.get_predictive_pacing_status", return_value={"status": "nominal"}), \
-             contextlib.redirect_stdout(out_low):
-            cli.cmd_status(args)
-        self.assertIn("Claude 过去 7 天调用已达 143.0", out_low.getvalue())
+        scenarios = [
+            # Mixed 5h (60%) + weekly (93%), healthy -> uses weekly 93%
+            (
+                {
+                    "source": "official", "status": "healthy", "percentage": 60.0, "window_minutes": 300,
+                    "windows": [
+                        {"window_minutes": 300, "used_percent": 40.0, "scope": "account", "model": ""},
+                        {"window_minutes": 10080, "used_percent": 7.0, "scope": "account", "model": ""},
+                    ],
+                },
+                "官方周额度充裕 (剩余 93%，本地 7d=143 仅参考)",
+            ),
+            # Weekly 48% (<50%) -> falls back to burn-rate reason
+            (
+                {
+                    "source": "official", "status": "healthy", "percentage": 48.0, "window_minutes": 10080,
+                    "windows": [{"window_minutes": 10080, "used_percent": 52.0, "scope": "account", "model": ""}],
+                },
+                "Claude 过去 7 天调用已达 143.0",
+            ),
+            # 5h-only (60%) without weekly window -> does NOT claim weekly surplus
+            (
+                {
+                    "source": "official", "status": "healthy", "percentage": 60.0, "window_minutes": 300,
+                    "windows": [{"window_minutes": 300, "used_percent": 40.0, "scope": "account", "model": ""}],
+                },
+                "Claude 过去 7 天调用已达 143.0",
+            ),
+            # Reserve-limited even with 60% weekly -> does NOT claim weekly surplus
+            (
+                {
+                    "source": "official", "status": "limited", "percentage": 60.0, "window_minutes": 10080,
+                    "windows": [{"window_minutes": 10080, "used_percent": 40.0, "scope": "account", "model": ""}],
+                },
+                "Claude 过去 7 天调用已达 143.0",
+            ),
+            # 5h (30%) + weekly (93%) -> short-window bottleneck blocks surplus message
+            (
+                {
+                    "source": "official", "status": "warning", "percentage": 30.0, "window_minutes": 300,
+                    "windows": [
+                        {"window_minutes": 300, "used_percent": 70.0, "scope": "account", "model": ""},
+                        {"window_minutes": 10080, "used_percent": 7.0, "scope": "account", "model": ""},
+                    ],
+                },
+                "Claude 过去 7 天调用已达 143.0",
+            ),
+        ]
+        for official_payload, expected_substr in scenarios:
+            payload = dict(official_payload, desc="官方报告配额状态", resets_at=None, is_unlimited=False)
+            out = io.StringIO()
+            with patch("makewand.cli._status_cache", return_value=cache), \
+                 patch("makewand.health.calculate_provider_quota", return_value=payload), \
+                 patch("makewand.config.get_active_providers", return_value=["claude"]), \
+                 patch("makewand.config.is_provider_enabled", return_value=True), \
+                 patch("makewand.engine_selection.select_optimal_engine_pair", return_value=(["claude"], ["claude"], {"single_tool_mode": True})), \
+                 patch("makewand.usage.get_engine_usage_stats", return_value={"claude": {"total": 143}}), \
+                 patch("makewand.usage.get_burn_rate_penalty", return_value=(-1.49, "Claude 过去 7 天调用已达 143.0")), \
+                 patch("makewand.usage.get_predictive_pacing_status", return_value={"status": "nominal"}), \
+                 contextlib.redirect_stdout(out):
+                cli.cmd_status(args)
+            text = out.getvalue()
+            self.assertIn(expected_substr, text)
+            if "官方周额度充裕" not in expected_substr:
+                self.assertNotIn("官方周额度充裕", text)
 
 
 if __name__ == "__main__":

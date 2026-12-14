@@ -735,7 +735,7 @@ def _sync_agy_models_cache(cache_file: Optional[Path] = None, timeout: float = A
     broken or slow `agy models` cannot stall every lookup. Output that names no
     gemini-/google- model ("No models available ...", "Error: ...") is a failed
     refresh and never replaces the previous catalog.
-    The implicit path keeps the short timeout (4s). ``force=True`` is the explicit
+    The implicit path keeps the short timeout (10s). ``force=True`` is the explicit
     refresh: it ignores a fresh cache, the in-process back-off and a young
     ``.attempt`` marker, and the caller passes the 60s timeout.
     Never executes in test isolation mode (MAKEWAND_TEST_ISOLATION_ROOT).

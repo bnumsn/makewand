@@ -36,6 +36,8 @@ def compact(data):
             dead_started = True
         elif (
             "scopes" in data
+            and isinstance(entry.get("scopes"), list)
+            and len(entry["scopes"]) == 3
             and entry.get("status") == "started"
             and entry["id"] not in leases
             and type(started) in (int, float)

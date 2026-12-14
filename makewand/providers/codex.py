@@ -203,16 +203,28 @@ def execute_codex_task(
                 continue
         return "\n".join(messages) if messages else raw_out
 
+    def _extract_error_text(value, depth: int = 0) -> Optional[str]:
+        """Extract bounded non-empty error string from string or nested dict."""
+        if depth > 4:
+            return None
+        if isinstance(value, str):
+            text = value.strip()
+            return text or None
+        if isinstance(value, dict):
+            for key in ("message", "error", "detail"):
+                if key in value:
+                    extracted = _extract_error_text(value.get(key), depth + 1)
+                    if extracted:
+                        return extracted
+        return None
+
     def _codex_json_error_summary(raw_out: str) -> str:
-        """Extract structured error messages (or brief raw tail) from codex --json stdout on failure."""
+        """Extract structured error messages from explicit error events in codex --json stdout."""
         errors = []
-        saw_agent_message = False
-        raw_lines = []
-        for line in (raw_out or "").splitlines():
+        for line in (raw_out or "").split("\n"):
             stripped = line.strip()
             if not stripped:
                 continue
-            raw_lines.append(stripped)
             try:
                 event = json.loads(stripped)
             except (ValueError, TypeError):
@@ -221,25 +233,17 @@ def execute_codex_task(
                 continue
             etype = event.get("type")
             item = event.get("item")
-            if etype == "item.completed" and isinstance(item, dict) and item.get("type") == "agent_message":
-                saw_agent_message = True
-            err_val = event.get("error")
-            msg = None
-            if isinstance(err_val, dict):
-                msg = err_val.get("message") or err_val.get("error") or json.dumps(err_val, ensure_ascii=False)
-            elif isinstance(err_val, str) and err_val.strip():
-                msg = err_val.strip()
-            elif etype in ("error", "turn.failed", "response.failed"):
-                raw_msg = event.get("message") or event.get("detail")
-                if isinstance(raw_msg, str) and raw_msg.strip():
-                    msg = raw_msg.strip()
+            if isinstance(etype, str) and etype.startswith("item."):
+                if not isinstance(item, dict) or item.get("type") != "error":
+                    continue
+                msg = _extract_error_text(event.get("error")) or _extract_error_text(item)
+            else:
+                msg = _extract_error_text(event.get("error"))
+                if not msg and etype in ("error", "turn.failed", "response.failed"):
+                    msg = _extract_error_text(event)
             if msg and msg not in errors:
                 errors.append(msg[:300])
-        if errors:
-            return "\n".join(errors[-5:])
-        if not saw_agent_message and raw_lines:
-            return "\n".join(ln[:240] for ln in raw_lines[-3:])
-        return ""
+        return "\n".join(errors[-5:])
 
     def _stderr_needs_codex_json_detail(err_text: Optional[str]) -> bool:
         lines = [ln.strip() for ln in (err_text or "").splitlines() if ln.strip()]

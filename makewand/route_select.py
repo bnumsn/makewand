@@ -322,7 +322,11 @@ def select(
         rows = candidates(tier, full=True, include_legacy=include_legacy, discovered=discovered)
         if task_type == "review" and rereview and review_policy is None and not include_legacy and tier >= 3:
             from makewand.review_policy import HIGH_EFFORTS, review_model_identity
-            high_rows = [r for r in rows if not r.effort or r.effort in HIGH_EFFORTS]
+            high_rows = [
+                r for r in rows
+                if (not r.effort or r.effort in HIGH_EFFORTS)
+                and not (r.provider == "agy" and "orchestrator" in (r.model or "").lower())
+            ]
             newest_ver = {}
             identities = []
             for r in high_rows:

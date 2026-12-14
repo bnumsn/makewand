@@ -109,7 +109,10 @@ def _execute_direct_task(engine, execute, prompt, **kwargs):
         return result
     if elapsed_seconds is not None:
         model_label = kwargs.get("model") or "default"
-        print(f"[Makewand] 派发结束 ({engine}, model={model_label}, elapsed={elapsed_seconds:.1f}s, ok={bool(result[0])})", file=sys.stderr)
+        try:
+            print(f"[Makewand] 派发结束 ({engine}, model={model_label}, elapsed={elapsed_seconds:.1f}s, ok={bool(result[0])})", file=sys.stderr)
+        except Exception:
+            pass
     try:
         record_engine_usage(engine, tier=kwargs.get("tier", "standard"), success=result[0], task=prompt,
                             route=route.route, model=kwargs.get("model"))
@@ -446,6 +449,35 @@ def cmd_status(args):
         u_7d = get_engine_usage_stats(window_hours=168.0)
         print(c("--- 本地滑动窗口用量与削峰保护看板 ---", COLOR_BOLD))
         print(f"{'模型订阅/API':<14} {'4h 调用':<10} {'24h 调用':<10} {'7d 调用':<10} {'削峰保护策略'}")
+        def _official_weekly_healthy_pct(official_quota):
+            if not isinstance(official_quota, dict):
+                return None
+            if official_quota.get("source") != "official" or official_quota.get("status") != "healthy":
+                return None
+            overall_pct = official_quota.get("percentage")
+            if not isinstance(overall_pct, (int, float)) or isinstance(overall_pct, bool) or overall_pct < 50:
+                return None
+            windows = official_quota.get("windows")
+            if isinstance(windows, list) and windows:
+                weekly_remaining = []
+                for win in windows:
+                    if not isinstance(win, dict):
+                        continue
+                    if win.get("window_minutes") != 10080:
+                        continue
+                    if win.get("scope") == "unknown" or win.get("model"):
+                        continue
+                    used = win.get("used_percent")
+                    if isinstance(used, (int, float)) and not isinstance(used, bool) and -1000.0 <= float(used) <= 1000.0:
+                        weekly_remaining.append(max(0.0, min(100.0, 100.0 - float(used))))
+                if not weekly_remaining:
+                    return None
+                pct = min(weekly_remaining)
+                return pct if pct >= 50 else None
+            if official_quota.get("window_minutes") == 10080:
+                return float(overall_pct)
+            return None
+
         monitored = [p for p in active_tools if p in ("claude", "codex", "grok", "agy", "muse", "local", "aider", "deepseek", "qwen")]
         for eng in monitored:
             c4 = u_4h.get(eng, {}).get("total", 0)
@@ -454,7 +486,7 @@ def cmd_status(args):
             pen, reason = get_burn_rate_penalty(eng)
             pace = get_predictive_pacing_status(eng)
             official_quota = calculate_provider_quota(eng, cache.get(eng, {}))
-            official_pct = official_quota.get("percentage") if official_quota.get("source") == "official" else None
+            official_pct = _official_weekly_healthy_pct(official_quota)
 
             if not is_provider_enabled(eng):
                 status_desc = c("🚫 用户已手动禁用", COLOR_RED)

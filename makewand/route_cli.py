@@ -476,7 +476,7 @@ def cmd_route(args) -> None:
     if budget_file:
         outcome_hint = outcome_hint.replace(
             "（review ",
-            f" --call-budget-file {shlex.quote(budget_file)}（review ",
+            f" --call-budget-file {shlex.quote(budget_file)} （review ",
             1,
         )
     lines.append(
