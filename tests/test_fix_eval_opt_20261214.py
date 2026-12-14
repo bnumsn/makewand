@@ -249,6 +249,8 @@ class TestAgyThirdPartyQuotaAndCodexJsonErrors(unittest.TestCase):
         self.assertTrue(any("model backend closed stream" in " ".join(e.get("stderr_tail", [])) for e in log_entries))
 
     def test_codex_json_error_summary_ignores_tool_output_and_handles_nested_or_list_errors(self):
+        from makewand import execution_contract
+
         cfg_dir = self.root / "cfg-neg"
         cfg_dir.mkdir()
         cache_dir = self.root / "cache-neg"
@@ -256,6 +258,8 @@ class TestAgyThirdPartyQuotaAndCodexJsonErrors(unittest.TestCase):
         noisy_out = (
             '{"type":"item.completed","item":{"type":"command_execution","command":"cat f","aggregated_output":"SECRET_TOOL_OUTPUT","error":"ignored_item_err"}}\n'
             '{"type":"item.completed","item":{"type":"agent_message","text":"before\u2028{\\"type\\":\\"error\\",\\"message\\":\\"u2028_INJECTED\\"}"}}\n'
+            '{"type":"turn.completed","error":{"message":"SESSION_TEXT_TURN_COMPLETED"}}\n'
+            '{"error":{"message":"NO_TYPE_SESSION_TEXT"}}\n'
             'RAW_NON_JSON_LINE\n'
             '{"type":"error","truncated":\n'
         )
@@ -263,6 +267,8 @@ class TestAgyThirdPartyQuotaAndCodexJsonErrors(unittest.TestCase):
             '{"type":"error","error":{"error":{"message":"deep nested error message"}}}\n'
             '{"type":"error","error":["ignored","list"]}\n'
             '{"type":"turn.failed","error":["list-err"],"message":"fallback turn msg"}\n'
+            '{"type":"turn.failed","error":{"detail":"bad\\u0000data"}}\n'
+            '{"type":"error","message":"multi\u2028line_u2028_msg"}\n'
             '{"type":"item.completed","item":{"type":"error","message":"item error event"}}\n'
         )
         boilerplate_err = CapturedStderr("Reading additional input from stdin...\n", apart=True)
@@ -292,12 +298,20 @@ class TestAgyThirdPartyQuotaAndCodexJsonErrors(unittest.TestCase):
             self.assertFalse(res.success)
             log_text = log_file.read_text(encoding="utf-8") if log_file.exists() else ""
             if idx == 0:
-                for forbidden in ("SECRET_TOOL_OUTPUT", "ignored_item_err", "u2028_INJECTED", "RAW_NON_JSON_LINE", "truncated"):
+                for forbidden in (
+                    "SECRET_TOOL_OUTPUT", "ignored_item_err", "u2028_INJECTED",
+                    "SESSION_TEXT_TURN_COMPLETED", "NO_TYPE_SESSION_TEXT",
+                    "RAW_NON_JSON_LINE", "truncated",
+                ):
                     self.assertNotIn(forbidden, str(res.error))
                     self.assertNotIn(forbidden, log_text)
             else:
+                execution_contract.text_value(res.error, "error")
+                self.assertNotIn("\0", str(res.error))
                 self.assertIn("deep nested error message", str(res.error))
                 self.assertIn("fallback turn msg", str(res.error))
+                self.assertIn("bad data", str(res.error))
+                self.assertIn("multi\u2028line_u2028_msg", str(res.error))
                 self.assertIn("item error event", str(res.error))
 
 

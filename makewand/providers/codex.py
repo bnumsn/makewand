@@ -208,7 +208,7 @@ def execute_codex_task(
         if depth > 4:
             return None
         if isinstance(value, str):
-            text = value.strip()
+            text = value.replace("\0", " ").strip()
             return text or None
         if isinstance(value, dict):
             for key in ("message", "error", "detail"):
@@ -232,15 +232,13 @@ def execute_codex_task(
             if not isinstance(event, dict):
                 continue
             etype = event.get("type")
-            item = event.get("item")
-            if isinstance(etype, str) and etype.startswith("item."):
-                if not isinstance(item, dict) or item.get("type") != "error":
-                    continue
-                msg = _extract_error_text(event.get("error")) or _extract_error_text(item)
-            else:
-                msg = _extract_error_text(event.get("error"))
-                if not msg and etype in ("error", "turn.failed", "response.failed"):
-                    msg = _extract_error_text(event)
+            msg = None
+            if etype in ("error", "turn.failed", "response.failed"):
+                msg = _extract_error_text(event.get("error")) or _extract_error_text(event)
+            elif isinstance(etype, str) and etype.startswith("item."):
+                item = event.get("item")
+                if isinstance(item, dict) and item.get("type") == "error":
+                    msg = _extract_error_text(event.get("error")) or _extract_error_text(item)
             if msg and msg not in errors:
                 errors.append(msg[:300])
         return "\n".join(errors[-5:])
