@@ -73,7 +73,7 @@ class TestRereviewExcludeAndCurrency(unittest.TestCase):
         discovered = {
             "codex": {"gpt-6.2-sol": ["high", "xhigh"]},
             "claude": {"claude-opus-5-5": ["high"]},
-            "agy": {"claude-opus-5-5-high": ["high"], "gemini-4-hydrogen-high": ["high"]},
+            "agy": {"claude-opus-5-5-high": ["high"], "gemini-4-neon-high": ["high"]},
         }
         res = select(
             "review", "hard", "low",
@@ -85,7 +85,7 @@ class TestRereviewExcludeAndCurrency(unittest.TestCase):
             status_reader=lambda: {},
         )
         pairs = {(c.provider, c.model) for c in res.candidates}
-        self.assertIn(("agy", "gemini-4-hydrogen-high"), pairs)
+        self.assertIn(("agy", "gemini-4-neon-high"), pairs)
         self.assertNotIn(("agy", "claude-opus-5-5-high"), pairs)
         self.assertFalse(any(p == "claude" for p, _ in pairs))
 

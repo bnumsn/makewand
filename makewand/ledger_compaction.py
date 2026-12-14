@@ -4,6 +4,7 @@ import math
 from makewand.layered_budget import effective_clock
 
 RETENTION_SECONDS = 2 * 86400
+LEGACY_ZOMBIE_SECONDS = 30 * 86400
 
 
 def compact(data):
@@ -32,6 +33,22 @@ def compact(data):
             # without refunding its call charge.
             if finished is None:
                 finished = entry["finished_at"] = now
+            dead_started = True
+        elif (
+            "scopes" in data
+            and isinstance(entry.get("scopes"), list)
+            and len(entry["scopes"]) == 3
+            and entry.get("status") == "started"
+            and entry["id"] not in leases
+            and type(started) in (int, float)
+            and math.isfinite(started)
+            and 0 <= started < now - LEGACY_ZOMBIE_SECONDS
+        ):
+            # Legacy unleased started rows older than 30 days in layered ledgers
+            # predate lease_reaped marking and can never settle; archive without
+            # refunding their call charge.
+            if finished is None:
+                finished = entry["finished_at"] = started
             dead_started = True
         expired = ((entry.get("status") in ("completed", "released") or dead_started)
                    and entry["id"] not in leases

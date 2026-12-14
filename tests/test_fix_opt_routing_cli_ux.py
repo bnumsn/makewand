@@ -192,13 +192,13 @@ class TestRoutingCliUxOpts(unittest.TestCase):
         now = 1_800_000_000.0
         for i in range(5):
             ledger.record("agy", 3, "review", True, seconds=1100.0, calls=1,
-                          model="gemini-4-carbon-high", effort="high", ts=now - i * 60)
+                          model="gemini-4-neon-xhigh", effort="xhigh", ts=now - i * 60)
             ledger.record("agy", 3, "review", True, seconds=200.0, calls=1,
-                          model="gemini-4-hydrogen-high", effort="high", ts=now - i * 60)
+                          model="gemini-4-neon-high", effort="high", ts=now - i * 60)
         discovered = {
             "agy": {
-                "gemini-4-carbon-high": ["high"],
-                "gemini-4-hydrogen-high": ["high"],
+                "gemini-4-neon-xhigh": ["xhigh"],
+                "gemini-4-neon-high": ["high"],
             }
         }
         fast_wins = 0
@@ -210,6 +210,6 @@ class TestRoutingCliUxOpts(unittest.TestCase):
                 full=True, discovered=discovered,
             )
             models = [c.model for c in res.candidates if c.provider == "agy"]
-            if models.index("gemini-4-hydrogen-high") < models.index("gemini-4-carbon-high"):
+            if models.index("gemini-4-neon-high") < models.index("gemini-4-neon-xhigh"):
                 fast_wins += 1
         self.assertGreater(fast_wins, 20)

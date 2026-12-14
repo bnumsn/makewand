@@ -322,7 +322,11 @@ def select(
         rows = candidates(tier, full=True, include_legacy=include_legacy, discovered=discovered)
         if task_type == "review" and rereview and review_policy is None and not include_legacy and tier >= 3:
             from makewand.review_policy import HIGH_EFFORTS, review_model_identity
-            high_rows = [r for r in rows if not r.effort or r.effort in HIGH_EFFORTS]
+            high_rows = [
+                r for r in rows
+                if (not r.effort or r.effort in HIGH_EFFORTS)
+                and not (r.provider == "agy" and "orchestrator" in (r.model or "").lower())
+            ]
             newest_ver = {}
             identities = []
             for r in high_rows:
@@ -428,6 +432,9 @@ def select(
                     or _mark_reason(marks.get(row.provider), moment)
                     or _stored_refusal(row.provider, _row_model(row), cached_status.get(row.provider, {}))
                     or _model_mark_reason(marks, row.provider, _row_model(row), moment))
+        if not reason and task_type == "review" and row.provider == "agy" and "orchestrator" in (row.model or "").lower():
+            reason = "编排复合模型不直接用于单轮独立审查"
+            note = None
         if not reason and review_policy is None and excluded_fams:
             from makewand.review_policy import review_model_family
             if review_model_family(row.provider, row.model) in excluded_fams:

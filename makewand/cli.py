@@ -92,18 +92,27 @@ def _execute_direct_task(engine, execute, prompt, **kwargs):
         workflow=context.get("workflow") or "direct", risk=context.get("risk"),
         prompt=prompt, cwd=kwargs.get("cwd") or os.getcwd())
     launched = False
+    elapsed_seconds = None
     def callback(effective_timeout):
-        nonlocal launched
+        nonlocal launched, elapsed_seconds
         from makewand.workflow import provider_outcome
+        t0 = time.monotonic()
         try:
             return provider_outcome(execute(prompt, **dict(kwargs, timeout=effective_timeout)), engine=engine)
         finally:
+            elapsed_seconds = max(0.0, time.monotonic() - t0)
             launched = execution_runtime.provider_invocation_used()
     with observe_dispatch_route() as route:
         result = remember_result(execution_runtime.execute(request, callback))
     if not launched:
         # Refused before launch (capacity, budget, quota, sandbox, policy); no provider ran.
         return result
+    if elapsed_seconds is not None:
+        model_label = kwargs.get("model") or "default"
+        try:
+            print(f"[Makewand] 派发结束 ({engine}, model={model_label}, elapsed={elapsed_seconds:.1f}s, ok={bool(result[0])})", file=sys.stderr)
+        except Exception:
+            pass
     try:
         record_engine_usage(engine, tier=kwargs.get("tier", "standard"), success=result[0], task=prompt,
                             route=route.route, model=kwargs.get("model"))
@@ -433,20 +442,51 @@ def cmd_status(args):
 
     # 5. Sliding window usage and burn-rate status
     try:
-        from makewand.usage import get_engine_usage_stats, get_burn_rate_penalty
+        from makewand.usage import get_engine_usage_stats, get_burn_rate_penalty, get_predictive_pacing_status
+        from makewand.health import calculate_provider_quota
         u_4h = get_engine_usage_stats(window_hours=4.0)
         u_24h = get_engine_usage_stats(window_hours=24.0)
         u_7d = get_engine_usage_stats(window_hours=168.0)
         print(c("--- 本地滑动窗口用量与削峰保护看板 ---", COLOR_BOLD))
         print(f"{'模型订阅/API':<14} {'4h 调用':<10} {'24h 调用':<10} {'7d 调用':<10} {'削峰保护策略'}")
+        def _official_weekly_healthy_pct(official_quota):
+            if not isinstance(official_quota, dict):
+                return None
+            if official_quota.get("source") != "official" or official_quota.get("status") != "healthy":
+                return None
+            overall_pct = official_quota.get("percentage")
+            if not isinstance(overall_pct, (int, float)) or isinstance(overall_pct, bool) or overall_pct < 50:
+                return None
+            windows = official_quota.get("windows")
+            if isinstance(windows, list) and windows:
+                weekly_remaining = []
+                for win in windows:
+                    if not isinstance(win, dict):
+                        continue
+                    if win.get("window_minutes") != 10080:
+                        continue
+                    if win.get("scope") == "unknown" or win.get("model"):
+                        continue
+                    used = win.get("used_percent")
+                    if isinstance(used, (int, float)) and not isinstance(used, bool) and -1000.0 <= float(used) <= 1000.0:
+                        weekly_remaining.append(max(0.0, min(100.0, 100.0 - float(used))))
+                if not weekly_remaining:
+                    return None
+                pct = min(weekly_remaining)
+                return pct if pct >= 50 else None
+            if official_quota.get("window_minutes") == 10080:
+                return float(overall_pct)
+            return None
+
         monitored = [p for p in active_tools if p in ("claude", "codex", "grok", "agy", "muse", "local", "aider", "deepseek", "qwen")]
         for eng in monitored:
             c4 = u_4h.get(eng, {}).get("total", 0)
             c24 = u_24h.get(eng, {}).get("total", 0)
             c7d = u_7d.get(eng, {}).get("total", 0)
             pen, reason = get_burn_rate_penalty(eng)
-            from makewand.usage import get_predictive_pacing_status
             pace = get_predictive_pacing_status(eng)
+            official_quota = calculate_provider_quota(eng, cache.get(eng, {}))
+            official_pct = _official_weekly_healthy_pct(official_quota)
 
             if not is_provider_enabled(eng):
                 status_desc = c("🚫 用户已手动禁用", COLOR_RED)
@@ -456,6 +496,8 @@ def cmd_status(args):
                 status_desc = c(f"🟡 削峰调步 ({pace.get('velocity_per_hour', 0):.1f}当量/h, 消耗{pace.get('utilization_pct', 0)}%)", COLOR_YELLOW)
             elif pen == 0.0:
                 status_desc = c("🟢 额度健康平稳 (0 成本)" if eng in ("local", "aider") else "🟢 额度健康平稳", COLOR_GREEN)
+            elif official_pct is not None and official_pct >= 50:
+                status_desc = c(f"🟢 官方周额度充裕 (剩余 {int(round(official_pct))}%，本地 7d={c7d} 仅参考)", COLOR_GREEN)
             else:
                 status_desc = c(f"🟡 {reason}", COLOR_YELLOW)
             print(f"{eng:<14} {c4:<10} {c24:<10} {c7d:<10} {status_desc}")

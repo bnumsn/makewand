@@ -265,6 +265,7 @@
         "quota": [
           "you have exhausted your quota on this model\\b",
           "individual quota reached\\b",
+          "third-party quota reached\\b",
           "resource has been exhausted\\b",
           "quota exceeded for (?:quota metric\\b|[\\w.-]+\\.googleapis\\.com\\b)",
           "rpc error: code = resourceexhausted\\b",

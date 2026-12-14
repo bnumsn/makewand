@@ -20,10 +20,10 @@ from typing import Dict, Any, List, Tuple, Optional
 logger = logging.getLogger(__name__)
 
 # Generic capability & family keywords for zero-hardcoding model ranking
-FAST_FAMILIES = ["haiku", "luna", "flash", "mini", "nano", "reserve"]
+FAST_FAMILIES = ["haiku", "luna", "flash", "hydrogen", "mini", "nano", "reserve"]
 FAST_KEYWORDS = ["fast", "fastest", "speed", "rapid", "lightweight", "affordable", "easier", "quick", "turbo", "efficient"]
 
-DEEP_FAMILIES = ["opus", "fable", "mythos", "astra", "ultra", "pro", "wonder"]
+DEEP_FAMILIES = ["opus", "fable", "mythos", "astra", "ultra", "pro", "neon", "wonder"]
 # "frontier" is marketing prose ("SpaceXAI's latest frontier model"), not a model
 # family: it may favour a model for deep work but must not push it out of the
 # standard tier the way a deep family name does.
@@ -32,7 +32,7 @@ DEEP_KEYWORDS = ["demanding", "toughest", "most capable", "complex", "flagship",
 # it can reason). In the cheap tier it marks the model as premium, like a family.
 PREMIUM_KEYWORDS = ["demanding", "toughest", "most capable", "flagship", "frontier", "max-effort"]
 
-STANDARD_FAMILIES = ["sonnet", "sol", "standard"]
+STANDARD_FAMILIES = ["sonnet", "sol", "carbon", "standard"]
 STANDARD_KEYWORDS = ["workhorse", "balanced", "everyday", "general"]
 
 # Price statements in a description ("Fast variant. 2x the price.") describe what
@@ -659,7 +659,7 @@ AGY_MODELS_RETRY_SECONDS = 3600
 # An explicit refresh (refresh_agy_models_cache / discover_available_models(refresh=True))
 # waits long enough for the networked command, which regularly exceeds 4s and
 # was falling back to the stale 10-02 cache.
-AGY_MODELS_TIMEOUT_SECONDS = 4.0
+AGY_MODELS_TIMEOUT_SECONDS = 10.0
 AGY_MODELS_REFRESH_TIMEOUT_SECONDS = 60.0
 # Refresh attempts of this process that left no new catalog, per cache file:
 # (time.monotonic() of the attempt, cache state it saw). Keeps `agy models` to one
@@ -735,7 +735,7 @@ def _sync_agy_models_cache(cache_file: Optional[Path] = None, timeout: float = A
     broken or slow `agy models` cannot stall every lookup. Output that names no
     gemini-/google- model ("No models available ...", "Error: ...") is a failed
     refresh and never replaces the previous catalog.
-    The implicit path keeps the short timeout (4s). ``force=True`` is the explicit
+    The implicit path keeps the short timeout (10s). ``force=True`` is the explicit
     refresh: it ignores a fresh cache, the in-process back-off and a young
     ``.attempt`` marker, and the caller passes the 60s timeout.
     Never executes in test isolation mode (MAKEWAND_TEST_ISOLATION_ROOT).

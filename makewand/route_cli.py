@@ -465,12 +465,20 @@ def cmd_route(args) -> None:
             escalate_cmd += " " + " ".join(request_arguments)
         lines.append(f"验收不过就升一档：{escalate_cmd}")
     outcome_hint = _OUTCOME_HINT
-    outcome_req_args = _request_arguments(
-        {"request_id": execution_options.get("request_id"), "caller": execution_options.get("caller")},
-        include_maximum=False,
-    )
-    if outcome_req_args:
-        outcome_hint += " " + " ".join(outcome_req_args)
+    rid = execution_options.get("request_id")
+    if rid:
+        rid_arg = ("--request-id=" + rid) if rid.startswith("-") else f"--request-id {rid}"
+        outcome_hint = outcome_hint.replace("--request-id <请求ID>", rid_arg, 1)
+    caller = execution_options.get("caller")
+    if caller:
+        outcome_hint = outcome_hint.replace("--caller <发起工具>", f"--caller {caller}", 1)
+    budget_file = execution_options.get("budget_file")
+    if budget_file:
+        outcome_hint = outcome_hint.replace(
+            "（review ",
+            f" --call-budget-file {shlex.quote(budget_file)} （review ",
+            1,
+        )
     lines.append(
         "派活遇到 429 / 额度用完：makewand mark <工具> <剩余时长>（只限某个模型时加 --model <模型>）；"
         + outcome_hint
