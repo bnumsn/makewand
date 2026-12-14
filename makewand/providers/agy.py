@@ -95,9 +95,11 @@ def _agy_stream_answer(output: str) -> str:
 
 def parse_agy_quota(output: str, stderr: Optional[str] = None) -> Tuple[bool, str, Optional[str]]:
     """Quota refusals agy prints itself; `stderr` is passed when the streams were captured apart."""
-    from makewand.health import find_cli_message
-    if find_cli_message("agy", ("quota",), output, stderr) is not None:
-        return True, "Google AI 配额暂时耗尽", "待重置"
+    from makewand.health import extract_reset_phrase, find_cli_message
+    line = find_cli_message("agy", ("quota",), output, stderr)
+    if line is not None:
+        resets = extract_reset_phrase(line) or "待重置"
+        return True, "Google AI 配额暂时耗尽", resets
     return False, "", None
 
 
@@ -402,9 +404,10 @@ def execute_agy_task(
         if apart and not (out or "").strip() and _agy_sign_in_timed_out(own_err):
             return _agy_sign_in_failure(combined, own_err, readonly)
     if is_limited:
-        # agy names no reset time; keep its own words to see whether one was printed and missed.
-        from makewand import cli_failure_log
-        cli_failure_log.record("agy", code, own_err, kind="quota")
+        # Keep unclassified diagnostics when agy printed no reset duration we could parse.
+        if not resets_at or resets_at == "待重置":
+            from makewand import cli_failure_log
+            cli_failure_log.record("agy", code, own_err, kind="quota")
         record_engine_limit("agy", reason, resets_at, model=target_model)
         if relay.available:
             return relay(f"[Makewand -> Antigravity] 订阅触发配额限制 ({reason})，无缝切换为 Gemini API Key 模式接力执行...", cwd=cwd)

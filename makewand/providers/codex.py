@@ -11,7 +11,7 @@ import time
 from datetime import datetime, timedelta
 from typing import Any, Dict, Optional, Tuple
 from makewand.config import c, COLOR_CYAN
-from makewand.providers.base import ProviderAPIRelay, run_subprocess, model_process_failure, is_process_timeout, stderr_captured_apart, killed_for_memory
+from makewand.providers.base import CapturedStderr, ProviderAPIRelay, run_subprocess, model_process_failure, is_process_timeout, stderr_captured_apart, killed_for_memory
 
 _CODEX_WEEKLY_HINT_RE = re.compile(r"weekly\s*limit", re.IGNORECASE)
 
@@ -202,6 +202,48 @@ def execute_codex_task(
             except (ValueError, AttributeError, TypeError):
                 continue
         return "\n".join(messages) if messages else raw_out
+
+    def _codex_json_error_summary(raw_out: str) -> str:
+        """Extract structured error messages (or brief raw tail) from codex --json stdout on failure."""
+        errors = []
+        saw_agent_message = False
+        raw_lines = []
+        for line in (raw_out or "").splitlines():
+            stripped = line.strip()
+            if not stripped:
+                continue
+            raw_lines.append(stripped)
+            try:
+                event = json.loads(stripped)
+            except (ValueError, TypeError):
+                continue
+            if not isinstance(event, dict):
+                continue
+            etype = event.get("type")
+            item = event.get("item")
+            if etype == "item.completed" and isinstance(item, dict) and item.get("type") == "agent_message":
+                saw_agent_message = True
+            err_val = event.get("error")
+            msg = None
+            if isinstance(err_val, dict):
+                msg = err_val.get("message") or err_val.get("error") or json.dumps(err_val, ensure_ascii=False)
+            elif isinstance(err_val, str) and err_val.strip():
+                msg = err_val.strip()
+            elif etype in ("error", "turn.failed", "response.failed"):
+                raw_msg = event.get("message") or event.get("detail")
+                if isinstance(raw_msg, str) and raw_msg.strip():
+                    msg = raw_msg.strip()
+            if msg and msg not in errors:
+                errors.append(msg[:300])
+        if errors:
+            return "\n".join(errors[-5:])
+        if not saw_agent_message and raw_lines:
+            return "\n".join(ln[:240] for ln in raw_lines[-3:])
+        return ""
+
+    def _stderr_needs_codex_json_detail(err_text: Optional[str]) -> bool:
+        lines = [ln.strip() for ln in (err_text or "").splitlines() if ln.strip()]
+        return not lines or all(ln == "Reading additional input from stdin..." for ln in lines)
 
     class _CodexFreeAPIRelay:
         def __init__(self):
@@ -432,4 +474,11 @@ def execute_codex_task(
             return relay(f"[Makewand -> Codex] 订阅触发限流 ({reason})，无缝切换为 OpenAI API Key 模式接力执行...", cwd=cwd)
         return False, None, relay.unavailable(f"Codex CLI 执行中触发额度限制: {reason}", "可配置 OPENAI_API_KEY 实现自动接力")
 
-    return model_process_failure("codex", code, combined, err, ex, readonly)
+    failure_err = err
+    if not stream and apart and _stderr_needs_codex_json_detail(err):
+        detail = _codex_json_error_summary(out)
+        if detail:
+            base_err = (err or "").strip()
+            merged_err = f"{base_err}\n{detail}" if base_err else detail
+            failure_err = CapturedStderr(merged_err, apart=True)
+    return model_process_failure("codex", code, combined, failure_err, ex, readonly)

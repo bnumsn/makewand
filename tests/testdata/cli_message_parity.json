@@ -6,7 +6,7 @@
   "want (Q: a CLI's own quota or rate refusal, N: task content) and prov label the corpus a case came from (the round-2 verifier, earlier Go and Python tests, engine edge cases); they are not expectations.",
   "expect.<provider>.<modes>.<kind> is the normalized line on which health.py finds a message of that kind, for every kind of the provider's catalog entry; <modes> joins the modes with the same findings by ','. A provider or mode that is absent finds nothing."
  ],
- "catalog_sha256": "8b9ec0db97e62a8f8ae06845b656a4dfc945173c1b5fbe06420a0a11aec52bd8",
+ "catalog_sha256": "e41ef4d18f4fe5d538329742034cc0c3082763c06549e9c542f8f58821d1b10a",
  "cases": [
   {"id":"v1-r1-C1","text":"You've hit your limit \u00b7 resets 8pm (Asia/Shanghai)","want":"Q","expect":{"claude":{"merged,stderr,stdout":{"quota":"You've hit your limit \u00b7 resets 8pm (Asia/Shanghai)"}}}},
   {"id":"v1-r1-C2","text":"You've hit your session limit \u00b7 resets 3pm (Asia/Shanghai)","want":"Q","expect":{"claude":{"merged,stderr,stdout":{"quota":"You've hit your session limit \u00b7 resets 3pm (Asia/Shanghai)"}}}},

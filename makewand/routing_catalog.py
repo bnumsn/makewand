@@ -319,11 +319,14 @@ _AGY_PROXY_COST = 60
 _MODEL_COST = {
     "cheap": 0,
     "flash": 0,
+    "hydrogen": 0,
     "spark": 0,
     "grok": 0,
     "fastvar": 12,  # grok-4.7-build-fast is about 2x the price of grok-4.7
+    "carbon": 8,
     "middle": 10,
     "argon": 10,
+    "neon": 10,
     "wonder": 10,
     "other": 10,
     "strong": 20,
@@ -356,6 +359,15 @@ TIER_CLASS_TABLE = (
     ("agy", "argon", "low", 1, "argon 低推理按便宜档"),
     ("agy", "argon", "medium", 2, "gemini-4-argon-medium 是中档"),
     ("agy", "argon", "high", 3, "gemini-4-argon-high 是强档"),
+    ("agy", "hydrogen", "low", 1, "gemini hydrogen 低推理按便宜档"),
+    ("agy", "hydrogen", "medium", 1, "gemini hydrogen medium 仍是便宜档"),
+    ("agy", "hydrogen", "high", 2, "hydrogen 是轻量执行模型，高推理归中档，强档留给 neon"),
+    ("agy", "carbon", "low", 1, "gemini carbon 低推理按便宜档"),
+    ("agy", "carbon", "medium", 2, "gemini carbon medium 是中档"),
+    ("agy", "carbon", "high", 2, "gemini carbon 高推理归中档，强档留给 neon"),
+    ("agy", "neon", "low", 1, "gemini neon 低推理按便宜档"),
+    ("agy", "neon", "medium", 2, "gemini neon medium 是中档"),
+    ("agy", "neon", "high", 3, "gemini neon high/xhigh 是强档"),
     ("agy", "cheap", "*", 1, "agy 上的 haiku 类模型按便宜档"),
     ("agy", "middle", "low", 1, "agy 上的 sonnet 低推理按便宜档"),
     ("agy", "middle", "medium", 2, "agy 上的 sonnet medium 是中档"),
@@ -469,6 +481,12 @@ def _model_family(provider: str, model: str) -> str:
         return "flash"
     if "argon" in tokens:
         return "argon"
+    if "hydrogen" in tokens:
+        return "hydrogen"
+    if "carbon" in tokens:
+        return "carbon"
+    if "neon" in tokens:
+        return "neon"
     if "wonder" in tokens:
         return "wonder"
     if "spark" in tokens:
