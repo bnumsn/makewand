@@ -479,6 +479,7 @@ def cmd_status(args):
             return None
 
         monitored = [p for p in active_tools if p in ("claude", "codex", "grok", "agy", "muse", "local", "aider", "deepseek", "qwen")]
+        unavailable = ("limited", "needs_auth", "error", "missing", "disabled")
         for eng in monitored:
             c4 = u_4h.get(eng, {}).get("total", 0)
             c24 = u_24h.get(eng, {}).get("total", 0)
@@ -488,18 +489,27 @@ def cmd_status(args):
             official_quota = calculate_provider_quota(eng, cache.get(eng, {}))
             official_pct = _official_weekly_healthy_pct(official_quota)
 
+            status = cache.get(eng, {}).get("status")
+            if status not in unavailable:
+                status = official_quota.get("status")
             if not is_provider_enabled(eng):
                 status_desc = c("🚫 用户已手动禁用", COLOR_RED)
+            elif status in unavailable:
+                status_desc = status_badges[status]
+                if reason:
+                    status_desc += f" · {reason}"
             elif pace.get("status") == "critical":
                 status_desc = c(f"🔴 预测高危 ({pace.get('velocity_per_hour', 0):.1f}当量/h, 消耗{pace.get('utilization_pct', 0)}%)", COLOR_RED + COLOR_BOLD)
             elif pace.get("status") == "pacing":
                 status_desc = c(f"🟡 削峰调步 ({pace.get('velocity_per_hour', 0):.1f}当量/h, 消耗{pace.get('utilization_pct', 0)}%)", COLOR_YELLOW)
-            elif pen == 0.0:
-                status_desc = c("🟢 额度健康平稳 (0 成本)" if eng in ("local", "aider") else "🟢 额度健康平稳", COLOR_GREEN)
             elif official_pct is not None and official_pct >= 50:
                 status_desc = c(f"🟢 官方周额度充裕 (剩余 {int(round(official_pct))}%，本地 7d={c7d} 仅参考)", COLOR_GREEN)
-            else:
+            elif pen != 0.0:
                 status_desc = c(f"🟡 {reason}", COLOR_YELLOW)
+            elif official_quota.get("percentage") is None and not official_quota.get("is_unlimited"):
+                status_desc = "⚪ 额度未知 · 本地调用平稳"
+            else:
+                status_desc = "本地调用平稳"
             print(f"{eng:<14} {c4:<10} {c24:<10} {c7d:<10} {status_desc}")
         print()
     except Exception:
@@ -1042,9 +1052,9 @@ def _main():
     sub_common_parser.add_argument("--caller", choices=["claude", "codex", "agy", "grok", "muse", "human", "automation"], default=argparse.SUPPRESS, help="Initiating tool (metadata only)")
     sub_common_parser.add_argument("--call-budget-file", default=argparse.SUPPRESS, help="Shared model task admission ledger")
     sub_common_parser.add_argument("--effort", "--reasoning-effort", dest="effort", choices=["low", "medium", "high", "xhigh", "max", "ultra"], default=argparse.SUPPRESS, help="Set reasoning effort across AI models (low, medium, high, xhigh, max, ultra)")
-    sub_common_parser.add_argument("--review-author", help="Actual implementing model or its family for a high-risk review")
+    sub_common_parser.add_argument("--review-author", help="Implementing model or family for high-risk review or route review --rereview")
     sub_common_parser.add_argument("--exclude-review-family", action="append", default=[],
-                                   help="Exclude a model family from high-risk review")
+                                   help="Exclude a model family from high-risk review or route review --rereview")
     sub_common_parser.add_argument("--allow-same-family-review", action="store_true",
                                    help="The user approved a same-family reviewer in an independent read-only context")
 
@@ -1195,7 +1205,7 @@ def _main():
     p_route.add_argument("--self", dest="self_tool", default=None, metavar="T", help="你自己是哪家工具（codex, claude, agy, grok, muse），同家候选排最后（含 agy 代理的同家族模型）")
     p_route.add_argument("--not", dest="not_tool", default=None, metavar="T", help="排除与该工具同家族的候选（含 agy 代理的同家族模型，如 claude-*、gpt-oss）")
     p_route.add_argument("--rereview", action="store_true", default=False, help="复审轮（第 2、3 轮，只核对上一轮的问题）：本机任何一家都可列入，包括首轮审查不派的 Grok")
-    p_route.add_argument("--simple", action="store_true", default=False, help="只用精简三档表，不展开全部模型和推理深度")
+    p_route.add_argument("--simple", action="store_true", default=False, help="按本地模型目录和档位为每个工具最多选一个候选")
     p_route.add_argument("--legacy", action="store_true", default=False, help="完整目录里把旧版本模型也纳入排序（与 --simple 一起用时无效）")
     p_route.add_argument("--json", action="store_true", default=False, help="输出机器可读的 JSON 结果")
 

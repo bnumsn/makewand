@@ -307,10 +307,16 @@ def cmd_route(args) -> None:
         from makewand.review_policy import review_family
         try:
             exclude_families = frozenset(review_family(name) for name in excludes)
+            if author:
+                author_family = review_family(author)
+                if not_tool and review_family(not_tool) != author_family:
+                    raise ValueError("代理实现方请用 --review-author 替换 --not，两者同时提供时家族须一致")
+                exclude_families |= {author_family}
+                if author.lower() in PROVIDER_FAMILIES:
+                    # An explicit tool name has always excluded that entire tool.
+                    not_tool = not_tool or author
         except ValueError as error:
             _fail(f"错误：{error}")
-        if author:
-            not_tool = not_tool or author
     elif author or excludes or allow_same:
         _fail("错误：审查约束需要 route review --risk high")
     from makewand.health import load_status_cache
@@ -340,7 +346,8 @@ def cmd_route(args) -> None:
     try:
         try:
             result = select(task_type, difficulty, ledger=OutcomeLedger(), **options)
-            if review_policy is None and repo_trust == "trusted" and _restore_codex_reset(policy, result, not_tool):
+            if (review_policy is None and repo_trust == "trusted" and "gpt" not in exclude_families
+                    and _restore_codex_reset(policy, result, not_tool)):
                 result = select(task_type, difficulty, ledger=OutcomeLedger(), **options)
         except PermissionError:
             if getattr(args, "request_id", None):
@@ -456,6 +463,10 @@ def cmd_route(args) -> None:
             escalate_cmd += f" --not {str(not_tool).strip()}"
         if rereview:
             escalate_cmd += " --rereview"
+            if author:
+                escalate_cmd += f" --review-author {shlex.quote(author)}"
+            for name in excludes:
+                escalate_cmd += f" --exclude-review-family {shlex.quote(name)}"
         if simple:
             escalate_cmd += " --simple"
         elif bool(getattr(args, "legacy", False)):
