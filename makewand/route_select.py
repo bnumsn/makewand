@@ -316,9 +316,9 @@ def select(
     _validate_self_tool(self_tool)
     _validate_not_tool(not_tool)
     tier = _resolve_tier(task_type, difficulty, risk, tier_override)
+    if discovered is None:
+        discovered = _load_discovered_efforts(strict_catalogs=True) if review_policy is not None else _load_discovered_efforts()
     if full:
-        if discovered is None:
-            discovered = _load_discovered_efforts(strict_catalogs=True) if review_policy is not None else _load_discovered_efforts()
         rows = candidates(tier, full=True, include_legacy=include_legacy, discovered=discovered)
         if task_type == "review" and rereview and review_policy is None and not include_legacy and tier >= 3:
             from makewand.review_policy import HIGH_EFFORTS, review_model_identity
@@ -343,7 +343,7 @@ def select(
             if filtered:
                 rows = filtered
     else:
-        rows = candidates(tier)
+        rows = candidates(tier, discovered=discovered)
 
     excluded_fams = frozenset(exclude_families) if exclude_families else frozenset()
 
@@ -437,7 +437,8 @@ def select(
             note = None
         if not reason and review_policy is None and excluded_fams:
             from makewand.review_policy import review_model_family
-            if review_model_family(row.provider, row.model) in excluded_fams:
+            lineage = review_model_family(row.provider, _row_model(row)) or PROVIDER_MODEL_FAMILIES[row.provider]
+            if lineage in excluded_fams:
                 reason = "模型家族已排除"
                 note = None
         if not reason and review_policy is not None:
@@ -500,7 +501,7 @@ def select(
     # 一次读出账本快照批量算统计，避免每个候选都全量读 outcomes.jsonl。
     batch_requests = [
         (row.provider, tier, task_type,
-         getattr(row, "model", None), getattr(row, "effort", None))
+         row.model if full else None, row.effort if full else None)
         for _index, row, _note in available
     ]
     stats_many = getattr(ledger, "stats_many", None)

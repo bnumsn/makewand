@@ -6,8 +6,7 @@ to replace one or more tiers.
 
 A tier is 1 (cheap and fast), 2 (middle), or 3 (strong, deep reasoning).
 Each candidate records the provider, the argument list passed to makewand, and
-a Chinese label. agy is pinned to a Gemini model: its own catalog also offers
-Claude Opus, and that model spends credits.
+a Chinese label. Slim AGY picks stay on native Gemini models.
 
 Starting tier, applied in this order (a later rule wins):
 
@@ -24,7 +23,7 @@ tier's whole candidate list; omitted tiers keep the built-in list::
 
     {
       "1": [
-        {"provider": "agy", "args": ["--model", "gemini-3.8-flash-medium"], "label": "便宜快 · Gemini Flash"}
+        {"provider": "agy", "args": ["--tier", "fast", "--effort", "medium"], "label": "便宜快 · Gemini"}
       ]
     }
 
@@ -41,7 +40,8 @@ is what discovery already knows how to read (see
 ``makewand.discovery.discover_model_efforts``). A missing provider, or a model
 with no listed efforts, falls back to the built-in defaults below.
 
-``candidates(tier)`` is unchanged (the slim table). ``candidates(tier,
+``candidates(tier, discovered=...)`` picks one listed model per slim-table
+provider when possible. Without a catalog the adapter resolves the tier. ``candidates(tier,
 full=True)`` returns this tier of the full catalog. Legacy models are in the
 catalog but left out of that list, and out of ``select(..., full=True)``,
 unless ``include_legacy=True``.
@@ -100,7 +100,7 @@ rows sort after every current row in the same tier.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Mapping, Optional, Sequence
 
 TASK_TYPES = ("review", "implement", "test", "research", "doc")
@@ -146,7 +146,7 @@ _TIER_KEYS = ("1", "2", "3")
 class TierCandidate:
     """One ordered dispatch candidate inside a tier.
 
-    The slim table only fills provider, args and label. Full-catalog rows also
+    Templates only fill provider, args and label. Resolved rows also
     fill model, effort, ``candidate_id`` (``provider/model/effort``),
     ``tier_class`` and ``legacy``.
     """
@@ -199,46 +199,65 @@ def family(provider: str) -> str:
         ) from None
 
 
-def _reject_agy_credits(candidate: TierCandidate, where: str) -> None:
-    """agy must name a Gemini model and must not name Claude or Opus."""
-    if candidate.provider != "agy":
-        return
-    blob = " ".join(candidate.args).lower()
-    if "claude" in blob or "opus" in blob or "gemini" not in blob:
-        raise ValueError(
-            f"{where}: agy must use a fixed gemini model and must not name claude or opus"
-        )
-
-
 def _builtin_rows() -> dict:
-    rows = {
+    return {
         1: (
-            TierCandidate("agy", ("--model", "gemini-3.8-flash-medium"), "便宜快 · Gemini Flash"),
+            TierCandidate("agy", ("--tier", "fast", "--effort", "medium"), "便宜快 · Gemini"),
             TierCandidate("codex", ("--tier", "fast", "--effort", "low"), "便宜快 · 低推理"),
             TierCandidate("grok", ("--tier", "fast", "--effort", "low"), "便宜快 · 低推理"),
             TierCandidate("claude", ("--tier", "fast", "--effort", "low"), "便宜快 · 低推理"),
         ),
         2: (
             TierCandidate("codex", ("--tier", "standard", "--effort", "medium"), "中档 · 中等推理"),
-            TierCandidate("agy", ("--model", "gemini-4-argon-medium"), "中档 · Gemini Argon"),
+            TierCandidate("agy", ("--tier", "standard", "--effort", "medium"), "中档 · Gemini"),
             TierCandidate("grok", ("--tier", "standard", "--effort", "medium"), "中档 · 中等推理"),
             TierCandidate("claude", ("--tier", "standard", "--effort", "medium"), "中档 · 中等推理"),
             TierCandidate("muse", ("--tier", "standard"), "中档"),
         ),
         3: (
             TierCandidate("codex", ("--tier", "deep", "--effort", "high"), "强档 · 深推理"),
-            TierCandidate("agy", ("--model", "gemini-4-argon-high"), "强档 · Gemini Argon"),
+            TierCandidate("agy", ("--tier", "deep", "--effort", "high"), "强档 · Gemini"),
             TierCandidate("claude", ("--tier", "deep", "--effort", "high"), "强档 · 深推理"),
             TierCandidate("grok", ("--tier", "deep", "--effort", "high"), "强档 · 深推理"),
         ),
     }
-    for tier, items in rows.items():
-        for index, item in enumerate(items):
-            _reject_agy_credits(item, f"built-in tier {tier} candidate {index}")
-    return rows
 
 
 _BUILTIN = _builtin_rows()
+
+
+def _slim_candidates(tier, discovered):
+    """One current model per tool. Defer to its adapter only when its catalog is absent."""
+    from makewand.discovery import score_model_for_tier
+
+    rows = build_full_catalog(discovered)[tier]
+    selected = []
+    for template in _BUILTIN[tier]:
+        provider = template.provider
+        listed = _coerce_provider_models(provider, discovered.get(provider))
+        if not listed:
+            selected.append(template)
+            continue
+        choices = [row for row in rows if row.provider == provider and not row.legacy and row.model in listed
+                   and (not row.effort or not listed[row.model] or row.effort in listed[row.model])]
+        if provider == "agy":
+            # Keep exact native CLI IDs. Never substitute a proxy or an orchestrator.
+            choices = [row for row in choices if _is_native_gemini(row.model)
+                       and "orchestrator" not in row.model.lower()]
+        level = template.args[1]
+        effort = template.args[-1] if "--effort" in template.args else None
+        if level == "deep":
+            choices = [row for row in choices if not row.effort or row.effort in _HIGH_BAND]
+        if not choices:
+            continue
+        # In the fast tier, prefer the cheaper class before scoring model names.
+        # A premium speed variant can also have "fast" in its name.
+        chosen = min(choices, key=lambda row: (
+            _price_rank(provider, row.model) if level == "fast" else (),
+            -score_model_for_tier(row.model, tier=level), row.effort != effort,
+        ))
+        selected.append(replace(chosen, args=("--tier", level, *chosen.args)))
+    return tuple(selected)
 
 
 def candidates(
@@ -263,6 +282,8 @@ def candidates(
         if not include_legacy:
             rows = tuple(item for item in rows if not item.legacy)
         return rows
+    if catalog is None and discovered:
+        return _slim_candidates(tier, discovered)
     table = _BUILTIN if catalog is None else catalog
     try:
         rows = table[tier]

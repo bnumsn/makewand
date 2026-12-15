@@ -474,6 +474,29 @@ class TestCliElapsedStatusRouteAndCompaction(unittest.TestCase):
         tokens = shlex.split(cmd_part)
         self.assertEqual(tokens[tokens.index("--call-budget-file") + 1], str(spaced_budget))
 
+    def test_low_local_usage_does_not_imply_available_quota(self):
+        cache = {"muse": {"status": "limited"}, "agy": {"status": "healthy"},
+                 "claude": {"status": "needs_auth"}, "grok": {"status": "unknown"}}
+
+        def quota(engine, info):
+            return dict(status=info["status"], source="unknown", percentage=None, desc="fixture")
+
+        out = io.StringIO()
+        with patch("makewand.cli._status_cache", return_value=cache), \
+             patch("makewand.health.calculate_provider_quota", side_effect=quota), \
+             patch("makewand.config.get_active_providers", return_value=list(cache)), \
+             patch("makewand.config.is_provider_enabled", return_value=True), \
+             patch("makewand.engine_selection.select_optimal_engine_pair", return_value=([], [], {})), \
+             patch("makewand.usage.get_engine_usage_stats", return_value={}), \
+             patch("makewand.usage.get_burn_rate_penalty", return_value=(0.0, None)), \
+             patch("makewand.usage.get_predictive_pacing_status", return_value={"status": "nominal"}), \
+             contextlib.redirect_stdout(out):
+            cli.cmd_status(argparse.Namespace(json=False, probe=False, repo_trust="trusted", cwd=str(self.work)))
+        rows = {line.split()[0]: line for line in out.getvalue().splitlines() if line.strip()}
+        for engine, expected in (("muse", "额度受限"), ("claude", "需要授权"), ("agy", "额度未知"), ("grok", "额度未知")):
+            self.assertIn(expected, rows[engine])
+            self.assertNotIn("额度健康", rows[engine])
+
     def test_status_sliding_window_respects_high_official_quota(self):
         now_iso = datetime.now().astimezone().isoformat()
         cache = {

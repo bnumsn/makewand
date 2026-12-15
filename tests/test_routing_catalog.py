@@ -14,21 +14,21 @@ from makewand.routing_catalog import DIFFICULTIES, PROVIDER_FAMILIES, RISKS, TAS
 # DESIGN table, including the Chinese label carried with each candidate.
 EXPECTED = {
     1: (
-        TierCandidate("agy", ("--model", "gemini-3.8-flash-medium"), "便宜快 · Gemini Flash"),
+        TierCandidate("agy", ("--tier", "fast", "--effort", "medium"), "便宜快 · Gemini"),
         TierCandidate("codex", ("--tier", "fast", "--effort", "low"), "便宜快 · 低推理"),
         TierCandidate("grok", ("--tier", "fast", "--effort", "low"), "便宜快 · 低推理"),
         TierCandidate("claude", ("--tier", "fast", "--effort", "low"), "便宜快 · 低推理"),
     ),
     2: (
         TierCandidate("codex", ("--tier", "standard", "--effort", "medium"), "中档 · 中等推理"),
-        TierCandidate("agy", ("--model", "gemini-4-argon-medium"), "中档 · Gemini Argon"),
+        TierCandidate("agy", ("--tier", "standard", "--effort", "medium"), "中档 · Gemini"),
         TierCandidate("grok", ("--tier", "standard", "--effort", "medium"), "中档 · 中等推理"),
         TierCandidate("claude", ("--tier", "standard", "--effort", "medium"), "中档 · 中等推理"),
         TierCandidate("muse", ("--tier", "standard"), "中档"),
     ),
     3: (
         TierCandidate("codex", ("--tier", "deep", "--effort", "high"), "强档 · 深推理"),
-        TierCandidate("agy", ("--model", "gemini-4-argon-high"), "强档 · Gemini Argon"),
+        TierCandidate("agy", ("--tier", "deep", "--effort", "high"), "强档 · Gemini"),
         TierCandidate("claude", ("--tier", "deep", "--effort", "high"), "强档 · 深推理"),
         TierCandidate("grok", ("--tier", "deep", "--effort", "high"), "强档 · 深推理"),
     ),
@@ -47,23 +47,11 @@ def _assert_lists_legal(testcase, message, legal):
 
 class RoutingCatalogTests(unittest.TestCase):
 
-    def test_agy_never_names_claude_or_opus(self):
-        seen = []
+    def test_slim_templates_defer_model_choice_without_a_catalog(self):
         for tier in TIERS:
+            self.assertEqual(candidates(tier), EXPECTED[tier])
             for item in candidates(tier):
-                if item.provider != "agy":
-                    continue
-                blob = " ".join(item.args).lower()
-                self.assertNotIn("claude", blob)
-                self.assertNotIn("opus", blob)
-                self.assertIn("gemini", blob)
-                self.assertEqual(item.args[0], "--model")
-                seen.append(item.args[1])
-        self.assertEqual(seen, [
-            "gemini-3.8-flash-medium",
-            "gemini-4-argon-medium",
-            "gemini-4-argon-high",
-        ])
+                self.assertNotIn("--model", item.args)
 
     def test_labels_are_chinese(self):
         for tier in TIERS:

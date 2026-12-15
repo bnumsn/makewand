@@ -268,6 +268,27 @@ class SelectTests(unittest.TestCase):
         kwargs.setdefault("policy", Policy())
         return select(task_type, difficulty, **kwargs)
 
+    def test_simple_uses_current_tier_and_supported_efforts_across_providers(self):
+        for version in (7, 8):
+            expected = {"codex": f"gpt-{version}-sol", "claude": f"claude-sonnet-{version}",
+                        "grok": f"grok-{version}.1", "muse": f"muse-wonder-{version}",
+                        "agy": f"gemini-{version}-nova-medium"}
+            discovered = {tool: {model: ["medium"]} for tool, model in expected.items()}
+            discovered["codex"]["gpt-6-sol"] = ["medium"]
+            discovered["agy"]["claude-opus-9-medium"] = ["medium"]
+            rows = self._select(difficulty="normal", discovered=discovered).candidates
+            self.assertEqual(len(rows), len(expected))
+            self.assertEqual({row.provider: row.model for row in rows}, expected)
+            self.assertTrue(all(row.effort == "medium" for row in rows))
+
+    def test_simple_preserves_fast_cost_and_deep_effort_constraints(self):
+        discovered = {"grok": {"grok-7.1-build-fast": ["low"], "grok-7.1": ["low"]},
+                      "codex": {"gpt-8-astra": ["medium"], "gpt-7-astra": ["xhigh"]}}
+        fast = self._select(discovered=discovered).candidates
+        self.assertEqual([r.model for r in fast if r.provider == "grok"], ["grok-7.1"])
+        deep = self._select("review", "hard", rereview=True, discovered=discovered).candidates
+        self.assertEqual([r.model for r in deep if r.provider == "codex"], ["gpt-7-astra"])
+
     def test_tied_scores_keep_catalog_order(self):
         with patch("makewand.route_select.time.time", side_effect=AssertionError("wall clock")):
             result = self._select()

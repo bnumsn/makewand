@@ -592,7 +592,8 @@ class RoutingCliTests(unittest.TestCase):
         providers = [CANDIDATE_LINE.match(line).group(2) for line in candidates]
         self.assertEqual(set(providers), {"agy", "codex", "grok", "claude"})
         agy_line = next(line for line in candidates if " agy " in line)
-        self.assertIn("--model gemini-3.8-flash-medium", agy_line)
+        self.assertIn("--tier fast --effort medium", agy_line)
+        self.assertNotIn("--model", agy_line)
         self.assertNotIn("跳过：", result.stdout)
         self.assertIn("验收不过就升一档：makewand route implement mechanical --tier 2 --simple", lines)
         self.assertEqual(lines[-1], FOOTER)
@@ -1331,6 +1332,40 @@ class RoutingCliTests(unittest.TestCase):
         self.assertEqual(wrong.returncode, 2, wrong.stderr)
         self.assertIn("--rereview 只用于 route review", wrong.stderr)
 
+    def test_rereview_simple_exclusions_survive_escalation(self):
+        import shlex
+        args = ("review", "normal", "--rereview", "--simple", "--tier", "2",
+                "--review-author", "gemini-4-neon-high",
+                "--exclude-review-family", "claude", "--exclude-review-family", "codex")
+        text = self.run_cli("route", *args, quota={})
+        self.assertEqual(text.returncode, 0, text.stderr)
+        hint = next(line.split("：", 1)[1] for line in text.stdout.splitlines() if line.startswith("验收不过就升一档："))
+        follow = shlex.split(hint)
+        self.assertEqual(follow[:2], ["makewand", "route"])
+        for options, tier, expected in ((args, 2, {"grok", "muse"}), (follow[2:], 3, {"grok"})):
+            result = self.route_json(*options, quota={})
+            self.assertEqual(result["tier"], tier)
+            self.assertEqual({row["provider"] for row in result["candidates"]}, expected)
+
+    def test_rereview_simple_excludes_native_family_without_model_field(self):
+        result = self.route_json("review", "hard", "--rereview", "--simple",
+                                 "--not", "codex", "--exclude-review-family", "claude", quota={})
+        self.assertEqual({row["provider"] for row in result["candidates"]}, {"agy", "grok"})
+
+    def test_rereview_resolves_model_author_and_rejects_conflicting_tool(self):
+        args = ("review", "hard", "--rereview", "--review-author", "claude-opus-5-5-high")
+        result = self.route_json(*args, quota={})
+        self.assertTrue(any(row["provider"] == "agy" for row in result["candidates"]))
+        for row in result["candidates"]:
+            self.assertNotEqual(row["provider"], "claude")
+            self.assertNotIn("claude", row["model"])
+        conflict = self.run_cli("route", *args, "--not", "agy", quota={})
+        self.assertEqual(conflict.returncode, 2, conflict.stderr)
+        self.assertIn("家族须一致", conflict.stderr)
+        tool = self.route_json("review", "hard", "--rereview", "--review-author", "agy", quota={})
+        self.assertTrue(tool["candidates"])
+        self.assertNotIn("agy", {row["provider"] for row in tool["candidates"]})
+
     def write_discovery_cache(self):
         """把只有这次测试才有的模型写进 discovery 会读的本地缓存。"""
         codex = self.home / ".codex" / "models_cache.json"
@@ -1403,15 +1438,15 @@ class RoutingCliTests(unittest.TestCase):
             self.assertIn("--model", item["command"])
         self.assertFalse(any(line.split()[0] == "agy" for line in self.stub_lines()), self.stub_lines())
 
-    def test_route_simple_keeps_the_slim_table_when_a_cache_exists(self):
+    def test_route_simple_uses_one_discovered_model_per_tool(self):
         self.write_discovery_cache()
         result = self.run_cli("route", "implement", "mechanical", "--simple", quota={})
         self.assertEqual(result.returncode, 0, result.stderr)
         candidates = [line for line in result.stdout.splitlines() if CANDIDATE_LINE.match(line)]
         self.assertEqual(len(candidates), 4)
-        self.assertIn("--model gemini-3.8-flash-medium", result.stdout)
-        self.assertNotIn("gpt-6-luna-fixture", result.stdout)
-        self.assertNotIn("gemini-4-flash-low", result.stdout)
+        self.assertIn("--model gemini-4-flash-low", result.stdout)
+        self.assertIn("--model gpt-6-luna-fixture", result.stdout)
+        self.assertNotIn("gemini-3.8-flash-medium", result.stdout)
         self.assertNotIn("还有", result.stdout)
         self.assertEqual(result.stdout.splitlines()[-1], FOOTER)
         both = self.run_cli("route", "implement", "mechanical", "--simple", "--legacy", quota={})
@@ -1426,6 +1461,22 @@ class RoutingCliTests(unittest.TestCase):
             return found
 
         self.assertEqual(commands(result.stdout), commands(both.stdout))
+
+    def test_route_simple_tracks_catalog_changes_without_refreshing_or_inventing_ids(self):
+        self.write_discovery_cache()
+        path = self.home / ".cache" / "makewand" / "agy_models_cache.json"
+        for model in ("gemini-5-nova-high", "gemini-6-nova-xhigh", None):
+            ids = ["claude-opus-7-0-high", "gemini-9-pro-orchestrator-high", "gemini-6-flash-low"]
+            if model:
+                ids.append(model)
+            path.write_text(json.dumps({"verbatim_ids": True, "models": ids}), encoding="utf-8")
+            result = self.route_json("review", "hard", "--simple", quota={})
+            agy = [item for item in result["candidates"] if item["provider"] == "agy"]
+            self.assertEqual([item["model"] for item in agy], [model] if model else [])
+            if agy:
+                self.assertIn("--model " + model, agy[0]["command"])
+                self.assertNotIn("--effort", agy[0]["args"])
+        self.assertFalse(any(line.startswith("agy ") for line in self.stub_lines()))
 
     def test_route_legacy_includes_old_models_from_the_cache(self):
         self.write_discovery_cache()

@@ -214,7 +214,7 @@ class FullCatalogTests(unittest.TestCase):
     def test_slim_candidates_stay_the_short_table(self):
         slim = candidates(1)
         self.assertEqual([item.provider for item in slim], ["agy", "codex", "grok", "claude"])
-        self.assertEqual(slim[0].args, ("--model", "gemini-3.8-flash-medium"))
+        self.assertEqual(slim[0].args, ("--tier", "fast", "--effort", "medium"))
         self.assertIsNone(slim[0].model)
         self.assertIsNone(slim[0].candidate_id)
         self.assertFalse(slim[0].legacy)
@@ -519,17 +519,18 @@ class FullSelectTests(unittest.TestCase):
             [("agy", f"暂停到 {text}"), ("codex", f"暂停到 {text}")],
         )
 
-    def test_slim_select_leaves_the_new_fields_empty_and_skips_discovery(self):
+    def test_slim_select_defers_to_provider_tiers_without_local_catalogs(self):
         class Constant:
             def betavariate(self, alpha, beta):
                 return 0.5
 
-        with patch("makewand.discovery.discover_model_efforts", side_effect=AssertionError("slim path")):
+        with patch("makewand.discovery.discover_model_efforts", return_value={}) as read:
             result = select(
                 "implement", "mechanical",
                 ledger=self.ledger, now=self.now, quota_reader=lambda: {}, policy=Policy(),
                 rng=Constant(),
             )
+        read.assert_called_once()
         # 采样值相同就保持精简表的顺序；新字段保持空。
         self.assertEqual([item.provider for item in result.candidates], [item.provider for item in candidates(1)])
         self.assertEqual([item.args for item in result.candidates], [item.args for item in candidates(1)])
